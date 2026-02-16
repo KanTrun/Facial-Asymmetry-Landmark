@@ -1,0 +1,292 @@
+"""
+Real-time Facial Asymmetry Detection Demo - Gradio Interface
+
+Mobile-friendly web application for neurological screening via facial landmark analysis.
+
+Features:
+- Real-time webcam processing
+- Sunnybrook asymmetry scoring
+- Clinical interpretation
+- Mobile responsive UI
+
+Deployment:
+- Local: python demo/gradio_app.py
+- Colab: See scripts/deploy_colab.ipynb
+- HuggingFace Spaces: Upload demo/ folder
+
+Performance:
+- GPU (T4): ~30 FPS
+- CPU: ~10-15 FPS
+"""
+
+import gradio as gr
+import cv2
+import numpy as np
+import torch
+import time
+from pathlib import Path
+import sys
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from clinical.asymmetry_metrics import AsymmetryAnalyzer
+from clinical.asymmetry_visualizer import AsymmetryVisualizer
+
+# Global variables for model caching
+model = None
+analyzer = None
+visualizer = None
+fps_history = []
+
+
+def load_models():
+    """
+    Load YOLO model and initialize analyzers.
+
+    Model checkpoint should be in assets/models/yolo11n_fpn_attention_best.pt
+    """
+    global model, analyzer, visualizer
+
+    try:
+        from ultralytics import YOLO
+
+        # Check for model file
+        model_path = Path(__file__).parent.parent / "assets" / "models" / "yolo11n_fpn_attention_best.pt"
+
+        if not model_path.exists():
+            raise FileNotFoundError(
+                f"Model checkpoint not found at {model_path}\n"
+                "Please place Phase 05 FPN model (best.pt) in assets/models/ folder.\n"
+                "See assets/README.md for instructions."
+            )
+
+        # Load YOLO model
+        model = YOLO(str(model_path))
+        model.model.eval()
+
+        # Use GPU if available
+        if torch.cuda.is_available():
+            model.model = model.model.cuda()
+            device = "GPU (CUDA)"
+        else:
+            device = "CPU"
+
+        # Initialize analyzers
+        analyzer = AsymmetryAnalyzer()
+        visualizer = AsymmetryVisualizer(analyzer)
+
+        return f"✅ Models loaded successfully on {device}"
+
+    except Exception as e:
+        return f"❌ Error loading models: {str(e)}"
+
+
+def process_frame(frame):
+    """
+    Process single webcam frame.
+
+    Args:
+        frame: RGB image from Gradio webcam (H, W, 3)
+    Returns:
+        annotated_frame: RGB image with overlays
+        metrics_html: HTML formatted metrics
+    """
+    global model, analyzer, visualizer, fps_history
+
+    if frame is None:
+        return None, "⏸️ No frame received"
+
+    if model is None:
+        status = load_models()
+        if "Error" in status:
+            return frame, status
+
+    start_time = time.time()
+
+    try:
+        # Convert RGB to BGR for OpenCV
+        frame_bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+        h, w = frame_bgr.shape[:2]
+
+        # YOLO inference
+        with torch.no_grad():
+            results = model(frame_bgr, verbose=False)
+
+            if len(results) == 0 or results[0].keypoints is None:
+                return frame, "❌ No face detected"
+
+            # Extract landmarks
+            landmarks_norm = results[0].keypoints.xyn.cpu().numpy()
+            confidences = results[0].keypoints.conf.cpu().numpy()
+
+            if len(landmarks_norm) == 0 or len(landmarks_norm[0]) != 68:
+                return frame, "❌ Invalid landmarks detected"
+
+            landmarks_norm = landmarks_norm[0]
+            confidences = confidences[0]
+
+            # Convert normalized coords to pixels
+            landmarks_pixels = landmarks_norm.copy()
+            landmarks_pixels[:, 0] *= w
+            landmarks_pixels[:, 1] *= h
+
+        # Asymmetry analysis
+        metrics = analyzer.compute_all_metrics(landmarks_norm)
+
+        # Visualization
+        vis_frame = visualizer.create_full_visualization(
+            frame_bgr,
+            landmarks_pixels,
+            metrics,
+            confidences
+        )
+
+        # Calculate FPS
+        elapsed = time.time() - start_time
+        fps = 1.0 / elapsed if elapsed > 0 else 0
+        fps_history.append(fps)
+        if len(fps_history) > 30:
+            fps_history.pop(0)
+        avg_fps = np.mean(fps_history)
+
+        # Add FPS to visualization
+        cv2.putText(vis_frame, f"FPS: {avg_fps:.1f}", (10, 30),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+
+        # Convert back to RGB for Gradio
+        vis_frame_rgb = cv2.cvtColor(vis_frame, cv2.COLOR_BGR2RGB)
+
+        # Format metrics as HTML
+        interp = analyzer.get_clinical_interpretation(metrics['sunnybrook_resting'])
+
+        metrics_html = f"""
+        <div style="font-family: Arial, sans-serif; padding: 20px; background: #f5f5f5; border-radius: 10px;">
+            <h3 style="color: #333; margin-bottom: 15px;">📊 Asymmetry Analysis</h3>
+
+            <div style="background: white; padding: 15px; border-radius: 8px; margin-bottom: 15px;">
+                <h4 style="color: #555; margin-bottom: 10px;">Scores</h4>
+                <p style="font-size: 24px; font-weight: bold; color: #2196F3; margin: 5px 0;">
+                    {metrics['total_score']:.1f}/100
+                    <span style="font-size: 14px; color: #666; font-weight: normal;">Total Score</span>
+                </p>
+                <p style="font-size: 18px; color: #666; margin: 5px 0;">
+                    {metrics['sunnybrook_resting']:.1f}/20 Sunnybrook Resting
+                </p>
+            </div>
+
+            <div style="background: white; padding: 15px; border-radius: 8px; margin-bottom: 15px;">
+                <h4 style="color: #555; margin-bottom: 10px;">Component Asymmetries</h4>
+                <p style="margin: 5px 0;">👁️ Eye: {metrics['eye_asymmetry']:.3f}</p>
+                <p style="margin: 5px 0;">👄 Mouth: {metrics['mouth_asymmetry']:.3f}</p>
+                <p style="margin: 5px 0;">🤨 Brow: {metrics['brow_asymmetry']:.3f}</p>
+            </div>
+
+            <div style="background: {interp['color']}; padding: 15px; border-radius: 8px; color: white;">
+                <h4 style="margin-bottom: 10px;">Clinical Interpretation</h4>
+                <p style="font-size: 18px; font-weight: bold; margin: 5px 0;">{interp['severity']}</p>
+                <p style="margin: 5px 0;">{interp['recommendation']}</p>
+            </div>
+
+            <div style="background: white; padding: 15px; border-radius: 8px; margin-top: 15px;">
+                <p style="font-size: 12px; color: #999; margin: 0;">
+                    ⚡ Performance: {avg_fps:.1f} FPS | ⚠️ Research Prototype - Not for Clinical Use
+                </p>
+            </div>
+        </div>
+        """
+
+        return vis_frame_rgb, metrics_html
+
+    except Exception as e:
+        return frame, f"❌ Error processing frame: {str(e)}"
+
+
+def create_demo():
+    """
+    Create Gradio interface.
+    """
+    with gr.Blocks(title="Facial Asymmetry Detection", theme=gr.themes.Soft()) as demo:
+        gr.Markdown(
+            """
+            # 🧠 Real-time Neurological Facial Asymmetry Detection
+
+            This application uses AI-powered facial landmark detection to analyze facial symmetry
+            in real-time, based on the Sunnybrook Facial Grading System.
+
+            **Instructions:**
+            1. Allow camera access when prompted
+            2. Position your face in the frame
+            3. View real-time asymmetry analysis
+
+            **Note:** This is a research prototype and should NOT be used for clinical diagnosis.
+            """
+        )
+
+        with gr.Row():
+            with gr.Column(scale=2):
+                webcam = gr.Image(
+                    sources=["webcam"],
+                    streaming=True,
+                    label="Live Webcam Feed"
+                )
+
+            with gr.Column(scale=1):
+                metrics_display = gr.HTML(
+                    value="<p style='text-align: center; color: #999;'>Waiting for camera...</p>",
+                    label="Asymmetry Metrics"
+                )
+
+        gr.Markdown(
+            """
+            ---
+            ### 📖 Clinical Guidelines
+
+            **Sunnybrook Resting Symmetry Scoring:**
+            - **15-20 points**: Excellent symmetry (normal)
+            - **10-15 points**: Mild asymmetry (monitor)
+            - **5-10 points**: Moderate asymmetry (refer to specialist)
+            - **0-5 points**: Severe asymmetry (urgent referral)
+
+            **Color Coding:**
+            - 🟢 Green circles = Symmetric regions
+            - 🟡 Yellow circles = Mild asymmetry
+            - 🟠 Orange circles = Moderate asymmetry
+            - 🔴 Red circles = Severe asymmetry
+
+            ---
+            **Model:** Phase 05 FPN (YOLO11n) | **Validation:** Correlation 0.998, Mean 15.80±3.53/20
+
+            **References:**
+            - Ross et al. (1996) - Sunnybrook Facial Grading System
+            - Phase 07 Validation Report (2026-02-15)
+            """
+        )
+
+        # Stream processing
+        webcam.stream(
+            fn=process_frame,
+            inputs=[webcam],
+            outputs=[webcam, metrics_display],
+            show_progress="hidden"
+        )
+
+    return demo
+
+
+if __name__ == "__main__":
+    # Pre-load models
+    print("Loading models...")
+    status = load_models()
+    print(status)
+
+    # Create and launch demo
+    demo = create_demo()
+
+    # Launch configuration
+    demo.launch(
+        server_name="0.0.0.0",  # Allow external access
+        server_port=7860,
+        share=False,  # Set to True for public Gradio URL
+        show_error=True
+    )

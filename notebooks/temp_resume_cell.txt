@@ -1,0 +1,136 @@
+import time
+import gc
+from pathlib import Path
+import os
+
+# Completely disable WandB (patch before training starts)
+try:
+    import wandb
+    class MockRun:
+        def log(self, *args, **kwargs): pass
+        def finish(self, *args, **kwargs): pass
+        def __getattr__(self, name): return lambda *args, **kwargs: None
+
+    wandb.run = MockRun()
+    wandb.init = lambda *args, **kwargs: MockRun()
+    wandb.log = lambda *args, **kwargs: None
+    wandb.finish = lambda *args, **kwargs: None
+    print("WandB completely mocked\n")
+except ImportError:
+    print("WandB not installed\n")
+
+print("=" * 60)
+print("RESUME TRAINING - PHASE 05 FPN ATTENTION")
+print("=" * 60)
+
+# Memory cleanup
+gc.collect()
+torch.cuda.empty_cache()
+
+# Check for last.pt checkpoint
+last_checkpoint = Path(f"{PROJECT_ROOT}/checkpoints/yolo11n_fpn_attention/weights/last.pt")
+
+if not last_checkpoint.exists():
+    print("ERROR: No checkpoint found to resume from")
+    print(f"Expected: {last_checkpoint}")
+    print("\nRun Cell 9 first to start training from scratch.")
+else:
+    print(f"Found checkpoint: {last_checkpoint}")
+    print(f"Resuming training...\n")
+
+    # Load checkpoint with FPN architecture
+    with patch_torch_load():
+        # Reload model from last checkpoint
+        model = YOLO(str(last_checkpoint))
+        model.model = model.model.cuda()
+
+        # Re-initialize FPN attention
+        fpn_attention = MultiScaleFPNAttention(
+            p3_channels=64,
+            p4_channels=128,
+            p5_channels=256,
+            output_channels=64
+        ).cuda()
+
+        # Re-register hooks
+        features = {}
+        def get_hook(name):
+            def hook(module, input, output):
+                features[name] = output
+            return hook
+
+        model.model.model[15].register_forward_hook(get_hook('p3'))
+        model.model.model[18].register_forward_hook(get_hook('p4'))
+        model.model.model[21].register_forward_hook(get_hook('p5'))
+
+        # Re-wrap pose head with FPN
+        pose_head = model.model.model[22]
+
+        class FPNPoseWrapper(nn.Module):
+            def __init__(self, original_pose_head, fpn_module):
+                super().__init__()
+                self.pose_head = original_pose_head
+                self.fpn = fpn_module
+
+            def forward(self, x):
+                p3 = features.get('p3', x[0] if isinstance(x, (list, tuple)) else x)
+                p4 = features.get('p4', x[1] if isinstance(x, (list, tuple)) and len(x) > 1 else p3)
+                p5 = features.get('p5', x[2] if isinstance(x, (list, tuple)) and len(x) > 2 else p3)
+                attended_p3 = self.fpn(p3, p4, p5)
+                if isinstance(x, (list, tuple)):
+                    enhanced_features = [attended_p3, x[1], x[2]]
+                else:
+                    enhanced_features = [attended_p3]
+                return self.pose_head(enhanced_features)
+
+            def __getattr__(self, name):
+                try:
+                    return super().__getattr__(name)
+                except AttributeError:
+                    return getattr(self.pose_head, name)
+
+        model.model.model[22] = FPNPoseWrapper(pose_head, fpn_attention)
+
+        print(f"Model reloaded with FPN architecture")
+        print(f"Params: {sum(p.numel() for p in model.model.parameters())/1e6:.2f}M\n")
+
+    # Resume training with same config
+    config_resume = {
+        'data': '/content/facial_landmarks_68_local.yaml',
+        'epochs': 30,  # Total epochs (will continue from last)
+        'batch': 32,
+        'imgsz': 640,
+        'save': True,
+        'save_period': 5,
+        'cache': False,
+        'device': 0,
+        'workers': 8,
+        'project': f'{PROJECT_ROOT}/checkpoints',
+        'name': 'yolo11n_fpn_attention',
+        'exist_ok': True,
+        'resume': True,  # KEY: Resume from last checkpoint
+        'optimizer': 'AdamW',
+        'verbose': True,
+        'lr0': 0.0005,
+        'weight_decay': 0.0001,
+        'amp': True
+    }
+
+    print("Starting RESUME training...")
+    print("=" * 60)
+
+    with patch_torch_load():
+        resume_start = time.time()
+        results = model.train(**config_resume)
+        resume_time = time.time() - resume_start
+
+    hrs, mins = int(resume_time // 3600), int((resume_time % 3600) // 60)
+
+    print("\n" + "=" * 60)
+    print("RESUME TRAINING COMPLETE")
+    print("=" * 60)
+    print(f"Resume time: {resume_time/60:.1f} min ({hrs}h {mins}m)")
+    print(f"Checkpoints updated:")
+    print(f"  {PROJECT_ROOT}/checkpoints/yolo11n_fpn_attention/weights/best.pt")
+    print(f"  {PROJECT_ROOT}/checkpoints/yolo11n_fpn_attention/weights/last.pt")
+    print("=" * 60)

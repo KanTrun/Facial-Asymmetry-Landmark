@@ -1,0 +1,516 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": "# Phase 01: Environment & Dataset Setup\n\n**Project:** Real-time Neurological Facial Asymmetry Detection\n\n**Dataset Structure on Google Drive:**\n```\nCV_Project_Facial_Landmarks/\n├── datasets/\n│   ├── 300W/ (extracted)\n│   │   ├── 01_Indoor/\n│   │   ├── 02_Outdoor/\n│   │   ├── afw/\n│   │   ├── helen/\n│   │   ├── lfpw/\n│   │   └── ibug/\n│   ├── WFLW/ (extracted)\n│   │   ├── WFLW_images/\n│   │   └── WFLW_annotations/\n│   └── 300VW/ (compressed - will extract to Colab local)\n│       └── 300VW_Dataset_2015_12_14.zip\n```\n\n**Colab Local Storage (after extraction):**\n```\n/content/300VW/\n└── 300VW_Dataset_2015_12_14/\n    ├── Category_A/\n    ├── Category_B/\n    └── Category_C/\n```\n\n**Runtime:** 1-2 hours"
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 1: GPU Verification"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import sys\n",
+    "import torch\n",
+    "\n",
+    "print(f\"Python: {sys.version.split()[0]}\")\n",
+    "print(f\"PyTorch: {torch.__version__}\")\n",
+    "print(f\"CUDA Available: {torch.cuda.is_available()}\")\n",
+    "\n",
+    "if torch.cuda.is_available():\n",
+    "    gpu_name = torch.cuda.get_device_name(0)\n",
+    "    vram_gb = torch.cuda.get_device_properties(0).total_memory / 1e9\n",
+    "    print(f\"GPU: {gpu_name}\")\n",
+    "    print(f\"VRAM: {vram_gb:.2f} GB\")\n",
+    "    \n",
+    "    if \"T4\" not in gpu_name:\n",
+    "        print(\"Warning: T4 GPU recommended\")\n",
+    "else:\n",
+    "    raise RuntimeError(\"No GPU. Runtime -> Change runtime type -> T4 GPU\")\n",
+    "\n",
+    "torch.backends.cuda.matmul.allow_tf32 = True\n",
+    "torch.backends.cudnn.allow_tf32 = True\n",
+    "torch.backends.cudnn.benchmark = True\n",
+    "\n",
+    "print(\"GPU verified.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 2: Mount Google Drive"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from google.colab import drive\n",
+    "import os\n",
+    "\n",
+    "if os.path.exists('/content/drive'):\n",
+    "    drive.flush_and_unmount()\n",
+    "\n",
+    "drive.mount('/content/drive', force_remount=True)\n",
+    "\n",
+    "PROJECT_ROOT = '/content/drive/MyDrive/CV_Project_Facial_Landmarks'\n",
+    "\n",
+    "if not os.path.exists(PROJECT_ROOT):\n",
+    "    raise FileNotFoundError(f\"Project folder not found: {PROJECT_ROOT}\")\n",
+    "\n",
+    "print(f\"Project root: {PROJECT_ROOT}\")\n",
+    "print(\"Google Drive mounted.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 3: Install Dependencies"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import subprocess\n",
+    "import sys\n",
+    "\n",
+    "packages = [\n",
+    "    \"ultralytics\",\n",
+    "    \"opencv-python\",\n",
+    "    \"scikit-learn\",\n",
+    "    \"pyyaml\",\n",
+    "    \"tqdm\",\n",
+    "    \"pillow\"\n",
+    "]\n",
+    "\n",
+    "for pkg in packages:\n",
+    "    subprocess.check_call(\n",
+    "        [sys.executable, \"-m\", \"pip\", \"install\", \"-q\", pkg],\n",
+    "        stdout=subprocess.DEVNULL\n",
+    "    )\n",
+    "\n",
+    "from ultralytics import YOLO, __version__\n",
+    "import cv2\n",
+    "import sklearn\n",
+    "\n",
+    "print(f\"Ultralytics: v{__version__}\")\n",
+    "print(f\"OpenCV: v{cv2.__version__}\")\n",
+    "print(f\"Scikit-learn: v{sklearn.__version__}\")\n",
+    "print(\"Dependencies installed.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 4: Verify Dataset Structure"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": "from pathlib import Path\n\nprint(\"Verifying dataset structure:\\n\")\n\nrequired_dirs = {\n    \"300W/01_Indoor\": f\"{PROJECT_ROOT}/datasets/300W/01_Indoor\",\n    \"300W/02_Outdoor\": f\"{PROJECT_ROOT}/datasets/300W/02_Outdoor\",\n    \"300W/afw\": f\"{PROJECT_ROOT}/datasets/300W/afw\",\n    \"300W/helen\": f\"{PROJECT_ROOT}/datasets/300W/helen\",\n    \"300W/lfpw\": f\"{PROJECT_ROOT}/datasets/300W/lfpw\",\n    \"300W/ibug\": f\"{PROJECT_ROOT}/datasets/300W/ibug\",\n    \"WFLW/WFLW_images\": f\"{PROJECT_ROOT}/datasets/WFLW/WFLW_images\",\n    \"WFLW/WFLW_annotations\": f\"{PROJECT_ROOT}/datasets/WFLW/WFLW_annotations\",\n}\n\n# Check for 300VW archive (not extracted folder)\nrequired_files = {\n    \"300VW (archive)\": f\"{PROJECT_ROOT}/datasets/300VW/300VW_Dataset_2015_12_14.zip\"\n}\n\nmissing = []\n\n# Verify directories\nfor name, path in required_dirs.items():\n    exists = Path(path).exists()\n    file_count = len(list(Path(path).glob('**/*.*'))) if exists else 0\n    status = \"OK\" if exists and file_count > 0 else \"MISSING\"\n    print(f\"{status:8s} {name:25s}: {file_count} files\")\n    if status == \"MISSING\":\n        missing.append(name)\n\n# Verify 300VW archive\nfor name, path in required_files.items():\n    exists = Path(path).exists()\n    size_mb = Path(path).stat().st_size / 1e6 if exists else 0\n    status = \"OK\" if exists else \"MISSING\"\n    print(f\"{status:8s} {name:25s}: {size_mb:.1f} MB\")\n    if status == \"MISSING\":\n        missing.append(name)\n\nif missing:\n    raise FileNotFoundError(f\"Missing: {', '.join(missing)}\")\n\nprint(\"\\nAll datasets verified (300VW will be extracted to Colab local storage later).\")"
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 5: Create Output Directories"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pathlib import Path\n",
+    "\n",
+    "output_dirs = [\n",
+    "    f\"{PROJECT_ROOT}/processed/train/images\",\n",
+    "    f\"{PROJECT_ROOT}/processed/train/labels\",\n",
+    "    f\"{PROJECT_ROOT}/processed/val/images\",\n",
+    "    f\"{PROJECT_ROOT}/processed/val/labels\",\n",
+    "    f\"{PROJECT_ROOT}/processed/test/images\",\n",
+    "    f\"{PROJECT_ROOT}/processed/test/labels\",\n",
+    "    f\"{PROJECT_ROOT}/configs\"\n",
+    "]\n",
+    "\n",
+    "for directory in output_dirs:\n",
+    "    Path(directory).mkdir(parents=True, exist_ok=True)\n",
+    "\n",
+    "print(f\"Created {len(output_dirs)} output directories.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 6: Convert 300W to YOLO Format"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "source": "import zipfile\nimport shutil\nfrom pathlib import Path\nfrom tqdm import tqdm\n\n# Path to 300VW archive on Drive (adjust if different)\narchive_path = f\"{PROJECT_ROOT}/datasets/300VW/300VW_Dataset_2015_12_14.zip\"\n\n# Check if archive exists\nif not Path(archive_path).exists():\n    print(f\"ERROR: Archive not found at {archive_path}\")\n    print(\"Please upload 300VW_Dataset_2015_12_14.zip to Google Drive\")\nelse:\n    # Extract to Colab local storage for faster access\n    local_extract_path = Path(\"/content/300VW\")\n    \n    # Remove old extraction if exists\n    if local_extract_path.exists():\n        shutil.rmtree(local_extract_path)\n    \n    local_extract_path.mkdir(parents=True, exist_ok=True)\n    \n    print(f\"Extracting 300VW from Drive to Colab local storage...\")\n    print(f\"Source: {archive_path}\")\n    print(f\"Destination: {local_extract_path}\")\n    \n    with zipfile.ZipFile(archive_path, 'r') as zip_ref:\n        # Get total file count for progress bar\n        file_list = zip_ref.namelist()\n        \n        for file in tqdm(file_list, desc=\"Extracting\"):\n            zip_ref.extract(file, local_extract_path)\n    \n    # Verify extraction\n    extracted_files = len(list(local_extract_path.glob('**/*.*')))\n    print(f\"\\n✓ Extracted {extracted_files} files to {local_extract_path}\")\n    print(f\"✓ 300VW now available at: {local_extract_path}/300VW_Dataset_2015_12_14\")\n    \n    # Store path for later phases\n    VIDEO_DATASET_PATH = str(local_extract_path / \"300VW_Dataset_2015_12_14\")\n    print(f\"\\nVIDEO_DATASET_PATH = '{VIDEO_DATASET_PATH}'\")",
+   "metadata": {},
+   "execution_count": null,
+   "outputs": []
+  },
+  {
+   "cell_type": "markdown",
+   "source": "## Cell 11A: Extract 300VW to Colab Local Storage",
+   "metadata": {}
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pathlib import Path\n",
+    "from PIL import Image\n",
+    "from tqdm import tqdm\n",
+    "import shutil\n",
+    "\n",
+    "def parse_pts_file(pts_path):\n",
+    "    \"\"\"Parse .pts file (68 landmarks).\"\"\"\n",
+    "    try:\n",
+    "        with open(pts_path, 'r') as f:\n",
+    "            lines = f.readlines()\n",
+    "        \n",
+    "        landmarks = []\n",
+    "        for line in lines:\n",
+    "            line = line.strip()\n",
+    "            if line and not line.startswith('version') and not line.startswith('n_points') and line not in ['{', '}']:\n",
+    "                parts = line.split()\n",
+    "                if len(parts) == 2:\n",
+    "                    try:\n",
+    "                        x, y = float(parts[0]), float(parts[1])\n",
+    "                        landmarks.append([x, y])\n",
+    "                    except ValueError:\n",
+    "                        continue\n",
+    "        \n",
+    "        return landmarks if len(landmarks) == 68 else None\n",
+    "    except:\n",
+    "        return None\n",
+    "\n",
+    "def convert_300w_subset(subset_path, temp_dir):\n",
+    "    \"\"\"Convert one 300W subset.\"\"\"\n",
+    "    images = list(subset_path.glob('*.png')) + list(subset_path.glob('*.jpg'))\n",
+    "    \n",
+    "    converted = 0\n",
+    "    for img_path in images:\n",
+    "        pts_path = img_path.with_suffix('.pts')\n",
+    "        \n",
+    "        if not pts_path.exists():\n",
+    "            continue\n",
+    "        \n",
+    "        landmarks = parse_pts_file(pts_path)\n",
+    "        if landmarks is None:\n",
+    "            continue\n",
+    "        \n",
+    "        try:\n",
+    "            img = Image.open(img_path)\n",
+    "            w, h = img.size\n",
+    "        except:\n",
+    "            continue\n",
+    "        \n",
+    "        # Normalize to [0,1]\n",
+    "        yolo_parts = [\"0\"]\n",
+    "        for x, y in landmarks:\n",
+    "            yolo_parts.extend([f\"{x/w:.6f}\", f\"{y/h:.6f}\", \"2\"])\n",
+    "        \n",
+    "        # Save to temp directory\n",
+    "        new_name = f\"300w_{subset_path.name}_{img_path.stem}\"\n",
+    "        shutil.copy(img_path, temp_dir / 'images' / f\"{new_name}.jpg\")\n",
+    "        \n",
+    "        label_path = temp_dir / 'labels' / f\"{new_name}.txt\"\n",
+    "        with open(label_path, 'w') as f:\n",
+    "            f.write(\" \".join(yolo_parts) + \"\\n\")\n",
+    "        \n",
+    "        converted += 1\n",
+    "    \n",
+    "    return converted\n",
+    "\n",
+    "# Create temp directory\n",
+    "temp_dir = Path(f\"{PROJECT_ROOT}/temp\")\n",
+    "(temp_dir / 'images').mkdir(parents=True, exist_ok=True)\n",
+    "(temp_dir / 'labels').mkdir(parents=True, exist_ok=True)\n",
+    "\n",
+    "dataset_300w = Path(f\"{PROJECT_ROOT}/datasets/300W\")\n",
+    "subsets = ['01_Indoor', '02_Outdoor', 'afw', 'helen/trainset', 'helen/testset', 'ibug', 'lfpw/trainset', 'lfpw/testset']\n",
+    "\n",
+    "total_converted = 0\n",
+    "print(\"Converting 300W subsets:\\n\")\n",
+    "\n",
+    "for subset in subsets:\n",
+    "    subset_path = dataset_300w / subset\n",
+    "    if not subset_path.exists():\n",
+    "        print(f\"SKIP     {subset:25s}: not found\")\n",
+    "        continue\n",
+    "    \n",
+    "    converted = convert_300w_subset(subset_path, temp_dir)\n",
+    "    total_converted += converted\n",
+    "    print(f\"OK       {subset:25s}: {converted} images\")\n",
+    "\n",
+    "print(f\"\\nTotal 300W converted: {total_converted}\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 7: Split into Train/Val/Test"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from sklearn.model_selection import train_test_split\n",
+    "from pathlib import Path\n",
+    "import shutil\n",
+    "from tqdm import tqdm\n",
+    "\n",
+    "temp_images = list(Path(f\"{PROJECT_ROOT}/temp/images\").glob('*.jpg'))\n",
+    "\n",
+    "print(f\"Total images: {len(temp_images)}\")\n",
+    "\n",
+    "if len(temp_images) == 0:\n",
+    "    raise ValueError(\"No images found. Run conversion cell first.\")\n",
+    "\n",
+    "# Split 80/10/10\n",
+    "train, temp = train_test_split(temp_images, test_size=0.2, random_state=42)\n",
+    "val, test = train_test_split(temp, test_size=0.5, random_state=42)\n",
+    "\n",
+    "print(f\"Train: {len(train)}\")\n",
+    "print(f\"Val: {len(val)}\")\n",
+    "print(f\"Test: {len(test)}\")\n",
+    "\n",
+    "def move_to_split(image_list, split_name):\n",
+    "    for img_path in tqdm(image_list, desc=f\"Moving {split_name}\"):\n",
+    "        label_path = Path(str(img_path).replace('/images/', '/labels/').replace('.jpg', '.txt'))\n",
+    "        \n",
+    "        if not label_path.exists():\n",
+    "            continue\n",
+    "        \n",
+    "        dst_img = Path(f\"{PROJECT_ROOT}/processed/{split_name}/images/{img_path.name}\")\n",
+    "        dst_lbl = Path(f\"{PROJECT_ROOT}/processed/{split_name}/labels/{label_path.name}\")\n",
+    "        \n",
+    "        shutil.copy(img_path, dst_img)\n",
+    "        shutil.copy(label_path, dst_lbl)\n",
+    "\n",
+    "move_to_split(train, 'train')\n",
+    "move_to_split(val, 'val')\n",
+    "move_to_split(test, 'test')\n",
+    "\n",
+    "print(\"\\nSplit complete.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 8: Generate YOLO Config"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import yaml\n",
+    "from pathlib import Path\n",
+    "\n",
+    "config = {\n",
+    "    'path': f'{PROJECT_ROOT}/processed',\n",
+    "    'train': 'train/images',\n",
+    "    'val': 'val/images',\n",
+    "    'test': 'test/images',\n",
+    "    'nc': 1,\n",
+    "    'kpt_shape': [68, 3],\n",
+    "    'names': {0: 'face'}\n",
+    "}\n",
+    "\n",
+    "config_path = Path(f'{PROJECT_ROOT}/configs/facial_landmarks_68.yaml')\n",
+    "with open(config_path, 'w') as f:\n",
+    "    yaml.dump(config, f, default_flow_style=False, sort_keys=False)\n",
+    "\n",
+    "print(f\"Config saved: {config_path}\")\n",
+    "print(\"\\nConfiguration:\")\n",
+    "print(yaml.dump(config, default_flow_style=False, sort_keys=False))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 9: Validate Dataset"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pathlib import Path\n",
+    "\n",
+    "print(\"Dataset Validation:\\n\")\n",
+    "\n",
+    "for split in ['train', 'val', 'test']:\n",
+    "    img_dir = Path(f\"{PROJECT_ROOT}/processed/{split}/images\")\n",
+    "    lbl_dir = Path(f\"{PROJECT_ROOT}/processed/{split}/labels\")\n",
+    "    \n",
+    "    img_count = len(list(img_dir.glob('*.jpg')))\n",
+    "    lbl_count = len(list(lbl_dir.glob('*.txt')))\n",
+    "    \n",
+    "    status = \"OK\" if img_count == lbl_count else \"MISMATCH\"\n",
+    "    print(f\"{status:10s} {split:5s}: {img_count} images, {lbl_count} labels\")\n",
+    "\n",
+    "train_labels = list(Path(f\"{PROJECT_ROOT}/processed/train/labels\").glob('*.txt'))\n",
+    "\n",
+    "if len(train_labels) > 0:\n",
+    "    with open(train_labels[0]) as f:\n",
+    "        line = f.readline().strip().split()\n",
+    "    \n",
+    "    expected = 1 + 68 * 3\n",
+    "    actual = len(line)\n",
+    "    \n",
+    "    print(f\"\\nLabel format: {actual} values (expected {expected})\")\n",
+    "    print(\"Format: OK\" if actual == expected else \"Format: ERROR\")\n",
+    "\n",
+    "print(\"\\nValidation complete.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 10: Visualize Samples"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import cv2\n",
+    "import numpy as np\n",
+    "import matplotlib.pyplot as plt\n",
+    "from pathlib import Path\n",
+    "import random\n",
+    "\n",
+    "def visualize_landmarks(img_path, label_path):\n",
+    "    img = cv2.imread(str(img_path))\n",
+    "    img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)\n",
+    "    h, w = img.shape[:2]\n",
+    "    \n",
+    "    with open(label_path) as f:\n",
+    "        line = f.readline().strip().split()\n",
+    "    \n",
+    "    landmarks = np.array(list(map(float, line[1:]))).reshape(-1, 3)\n",
+    "    \n",
+    "    for x, y, v in landmarks:\n",
+    "        if v > 0:\n",
+    "            cv2.circle(img, (int(x*w), int(y*h)), 2, (0, 255, 0), -1)\n",
+    "    \n",
+    "    return img\n",
+    "\n",
+    "train_imgs = list(Path(f\"{PROJECT_ROOT}/processed/train/images\").glob('*.jpg'))\n",
+    "\n",
+    "if len(train_imgs) == 0:\n",
+    "    print(\"No images found.\")\n",
+    "else:\n",
+    "    samples = random.sample(train_imgs, min(4, len(train_imgs)))\n",
+    "    \n",
+    "    fig, axes = plt.subplots(1, len(samples), figsize=(15, 4))\n",
+    "    if len(samples) == 1:\n",
+    "        axes = [axes]\n",
+    "    \n",
+    "    for idx, img_path in enumerate(samples):\n",
+    "        label_path = Path(str(img_path).replace('/images/', '/labels/').replace('.jpg', '.txt'))\n",
+    "        \n",
+    "        if label_path.exists():\n",
+    "            img_viz = visualize_landmarks(img_path, label_path)\n",
+    "            axes[idx].imshow(img_viz)\n",
+    "            axes[idx].set_title(f\"Sample {idx+1}\", fontsize=10)\n",
+    "            axes[idx].axis('off')\n",
+    "    \n",
+    "    plt.tight_layout()\n",
+    "    plt.show()\n",
+    "    \n",
+    "    print(f\"Displaying {len(samples)} samples with 68 landmarks.\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "metadata": {},
+   "source": [
+    "## Cell 11: Summary"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pathlib import Path\n",
+    "\n",
+    "print(\"=\" * 50)\n",
+    "print(\"Phase 01: COMPLETE\")\n",
+    "print(\"=\" * 50)\n",
+    "\n",
+    "stats = {}\n",
+    "for split in ['train', 'val', 'test']:\n",
+    "    count = len(list(Path(f\"{PROJECT_ROOT}/processed/{split}/images\").glob('*.jpg')))\n",
+    "    stats[split] = count\n",
+    "\n",
+    "print(f\"\\nDataset:\")\n",
+    "print(f\"  Train: {stats['train']}\")\n",
+    "print(f\"  Val:   {stats['val']}\")\n",
+    "print(f\"  Test:  {stats['test']}\")\n",
+    "print(f\"  Total: {sum(stats.values())}\")\n",
+    "\n",
+    "config_path = f\"{PROJECT_ROOT}/configs/facial_landmarks_68.yaml\"\n",
+    "print(f\"\\nConfig: {config_path}\")\n",
+    "print(f\"\\nReady for Phase 02.\")"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python",
+   "version": "3.10.0"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 4
+}

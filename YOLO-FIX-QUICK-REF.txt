@@ -1,0 +1,135 @@
+╔═══════════════════════════════════════════════════════════════╗
+║        YOLO LABEL FORMAT FIX - QUICK REFERENCE CARD           ║
+╚═══════════════════════════════════════════════════════════════╝
+
+📋 PROBLEM
+─────────────────────────────────────────────────────────────────
+All labels rejected: "labels require 209 columns each"
+Current: 205 columns | Expected: 209 columns
+
+🔍 ROOT CAUSE
+─────────────────────────────────────────────────────────────────
+Missing: Bounding Box (4 values: x_center, y_center, width, height)
+
+Current:  class_id x1 y1 v1 ... x68 y68 v68           [205 cols]
+Required: class_id x_c y_c w h x1 y1 v1 ... x68 y68 v68 [209 cols]
+                   └──────┘
+                     bbox
+
+✅ SOLUTION
+─────────────────────────────────────────────────────────────────
+Compute bounding box from keypoints and insert after class_id
+
+📦 FILES CREATED
+─────────────────────────────────────────────────────────────────
+1. scripts/fix-yolo-label-format.py       [Standalone script]
+2. notebooks/fix-yolo-labels-cell.py      [Colab notebook cell]
+3. docs/yolo-label-format-fix.md          [Detailed docs]
+4. docs/yolo-label-format-visual-guide.md [Visual explanation]
+5. plans/reports/fix-260203-1634-yolo-label-format-issue.md
+
+🚀 HOW TO FIX
+─────────────────────────────────────────────────────────────────
+
+OPTION 1: In Colab Notebook
+────────────────────────────
+1. Open: notebooks/fix-yolo-labels-cell.py
+2. Copy entire content
+3. Replace Cell 7 in phase-02-baseline-yolo11-training.ipynb
+4. Run Cell 7
+5. Verify: "Sample label columns: 209 ✅"
+6. Continue: Run Cell 8 (training)
+
+OPTION 2: Run Script Locally
+─────────────────────────────
+cd D:\DoAn_ComputerVision_Nhom4
+python scripts/fix-yolo-label-format.py
+
+OPTION 3: Manual (for understanding)
+────────────────────────────────────
+See scripts/fix-yolo-label-format.py for full implementation
+
+🧮 BBOX COMPUTATION FORMULA
+─────────────────────────────────────────────────────────────────
+x_min = min(all x-coordinates)
+y_min = min(all y-coordinates)
+x_max = max(all x-coordinates)
+y_max = max(all y-coordinates)
+
+width  = (x_max - x_min) × 1.05  # 5% padding
+height = (y_max - y_min) × 1.05
+
+x_center = (x_min + x_max) / 2
+y_center = (y_min + y_max) / 2
+
+Clamp all values to [0, 1] (normalized coordinates)
+
+📊 EXPECTED RESULTS
+─────────────────────────────────────────────────────────────────
+Fixed:      9,896 files (205 → 209 cols)
+Already OK: 0 files
+Errors:     0 files
+
+Cache: Automatically deleted
+Status: Ready to train ✅
+
+⚠️ IMPORTANT NOTES
+─────────────────────────────────────────────────────────────────
+• Run fix BEFORE training
+• Delete cache after fix (script does this automatically)
+• Verify sample label = 209 columns
+• All splits affected: train, val, test
+• No data loss - keypoints preserved
+
+🔍 VERIFICATION COMMANDS
+─────────────────────────────────────────────────────────────────
+# Check column count
+wc -w processed/train/labels/*.txt | head -1
+
+# Inspect sample label
+head -1 processed/train/labels/sample.txt | tr ' ' '\n' | wc -l
+
+# Expected: 209
+
+💡 PREVENTION FOR FUTURE
+─────────────────────────────────────────────────────────────────
+Update Phase 01 preprocessing to include bbox computation:
+
+def convert_to_yolo(landmarks, img_w, img_h):
+    # Normalize
+    kpts = landmarks / [img_w, img_h]
+
+    # Compute bbox
+    x_min, y_min = kpts.min(axis=0)
+    x_max, y_max = kpts.max(axis=0)
+    w = (x_max - x_min) * 1.05
+    h = (y_max - y_min) * 1.05
+    x_c = (x_min + x_max) / 2
+    y_c = (y_min + y_max) / 2
+
+    # YOLO format
+    label = f"0 {x_c} {y_c} {w} {h}"
+    for x, y in kpts:
+        label += f" {x} {y} 2.0"
+    return label
+
+📖 REFERENCES
+─────────────────────────────────────────────────────────────────
+• Ultralytics Pose Docs: https://docs.ultralytics.com/datasets/pose/
+• YOLO Format Spec: https://docs.ultralytics.com/datasets/#yolo-format
+• Detailed Guide: docs/yolo-label-format-fix.md
+• Visual Guide: docs/yolo-label-format-visual-guide.md
+
+🎯 NEXT STEPS
+─────────────────────────────────────────────────────────────────
+1. Run fix script/cell
+2. Verify 209 columns
+3. Resume training (Cell 8 in notebook)
+4. Monitor for "Epoch 1/30" (training started)
+
+╔═══════════════════════════════════════════════════════════════╗
+║  If training still fails after fix, check:                    ║
+║  • Cache deleted? (*.cache files removed)                     ║
+║  • All splits fixed? (train, val, test)                       ║
+║  • Sample verified? (209 columns confirmed)                   ║
+╚═══════════════════════════════════════════════════════════════╝
