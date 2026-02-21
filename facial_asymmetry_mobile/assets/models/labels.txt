@@ -1,0 +1,7 @@
+# Labels for facial asymmetry
+left_eye
+right_eye
+nose_tip
+mouth_left
+mouth_right
+chin
