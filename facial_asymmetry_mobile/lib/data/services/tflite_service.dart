@@ -52,7 +52,12 @@ class TfliteService {
     if (_interpreter == null) return [];
 
     try {
-      final input = _prepareInput(inputImage);
+      // Use fast input preparation
+      final flatInput = _prepareInputFast(inputImage);
+      
+      // Reshape to [1, 640, 640, 3] for the interpreter
+      final input = flatInput.buffer.asFloat32List().reshape([1, inputSize, inputSize, 3]);
+      
       final outputTensor = _interpreter!.getOutputTensor(0);
       final outputShape = outputTensor.shape;
       
@@ -70,15 +75,22 @@ class TfliteService {
     }
   }
 
-  List<List<List<List<double>>>> _prepareInput(img.Image image) {
-    return List.generate(1, (_) => 
-      List.generate(inputSize, (y) => 
-        List.generate(inputSize, (x) {
-          final pixel = image.getPixel(x, y);
-          return [pixel.r / 255.0, pixel.g / 255.0, pixel.b / 255.0];
-        })
-      )
-    );
+  /// Optimized input preparation using flat Float32List (much faster than nested lists)
+  Float32List _prepareInputFast(img.Image image) {
+    final int size = inputSize * inputSize * 3;
+    final buffer = Float32List(size);
+    int idx = 0;
+    
+    for (int y = 0; y < inputSize; y++) {
+      for (int x = 0; x < inputSize; x++) {
+        final pixel = image.getPixel(x, y);
+        buffer[idx++] = pixel.r / 255.0;
+        buffer[idx++] = pixel.g / 255.0;
+        buffer[idx++] = pixel.b / 255.0;
+      }
+    }
+    
+    return buffer;
   }
 
   dynamic _createOutputBuffer(List<int> shape) {

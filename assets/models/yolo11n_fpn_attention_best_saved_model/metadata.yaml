@@ -1,0 +1,16 @@
+description: Ultralytics YOLOv8n-pose model trained on /content/facial_landmarks_68_local.yaml
+author: Ultralytics
+license: AGPL-3.0 https://ultralytics.com/license
+date: '2026-02-16T22:43:02.829660'
+version: 8.0.196
+stride: 32
+task: pose
+batch: 1
+imgsz:
+- 640
+- 640
+names:
+  0: face
+kpt_shape:
+- 68
+- 3

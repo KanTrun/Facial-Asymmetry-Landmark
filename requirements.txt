@@ -4,7 +4,7 @@
 # Core ML frameworks
 torch>=2.0.0
 torchvision>=0.15.0
-ultralytics==8.0.196
+ultralytics==8.4.30
 
 # Web framework
 gradio>=4.0.0

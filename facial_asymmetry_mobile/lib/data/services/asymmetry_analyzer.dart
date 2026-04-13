@@ -5,6 +5,7 @@ import 'package:facial_asymmetry_mobile/domain/entities/asymmetry_metrics.dart';
 /// 
 /// This implementation uses the face's intrinsic coordinate system defined by
 /// the eye line, making measurements independent of head tilt.
+/// Also includes YAW compensation for perspective distortion when head turns.
 class AsymmetryAnalyzer {
   // Landmark indices (68-point iBUG)
   static const List<int> leftEye = [36, 37, 38, 39, 40, 41];
@@ -14,6 +15,31 @@ class AsymmetryAnalyzer {
   static const int mouthLeft = 48;
   static const int mouthRight = 54;
   static const int noseTip = 30;
+  
+  /// Detect head yaw (turn) by comparing eye-to-nose distances
+  /// Returns yaw factor: 1.0 = frontal, >1.0 = turned (higher = more turned)
+  /// CONSERVATIVE: Only activate when head is CLEARLY turned (high threshold)
+  /// Facial expressions can shift nose slightly - don't false trigger!
+  double _detectYawFactor(Point<double> leftEyeC, Point<double> rightEyeC, Point<double> nose) {
+    final distL = sqrt(pow(leftEyeC.x - nose.x, 2) + pow(leftEyeC.y - nose.y, 2));
+    final distR = sqrt(pow(rightEyeC.x - nose.x, 2) + pow(rightEyeC.y - nose.y, 2));
+    
+    // Ratio of distances: if equal = frontal, if different = turned
+    final ratio = (distL > distR) ? (distL / distR) : (distR / distL);
+    
+    // CONSERVATIVE yaw compensation:
+    // - ratio 1.0-1.25 = frontal/expression → factor 1.0 (no compensation)
+    // - ratio 1.25-1.5 = slightly turned → factor 1.0-2.0
+    // - ratio 1.5+ = clearly turned → factor 2.0 (cap - still detect asymmetry)
+    // Higher threshold to avoid false positive from facial expressions
+    if (ratio < 1.25) return 1.0;  // Most expressions stay in this range
+    if (ratio > 1.5) return 2.0;   // Cap at 2.0 - still detect real asymmetry
+    
+    // Linear scaling for smooth transition
+    // ratio 1.25 → 1.0, ratio 1.5 → 2.0
+    final t = (ratio - 1.25) / (1.5 - 1.25); // 0 to 1
+    return 1.0 + t; // Linear: 1.0 → 2.0
+  }
 
   // Eye opening landmarks (for ptosis detection)
   static const List<int> leftEyeTop = [37, 38];
@@ -99,45 +125,22 @@ class AsymmetryAnalyzer {
     final faceVertical = _getFaceVerticalVector(leftEyeC, rightEyeC);
     final faceVertNorm = sqrt(faceVertical.x * faceVertical.x + faceVertical.y * faceVertical.y);
 
-    // Face midline (between eyes)
-    final midlineX = (leftEyeC.x + rightEyeC.x) / 2;
-    final midlineY = (leftEyeC.y + rightEyeC.y) / 2;
-
-    // --- METRIC 1: MOUTH ASYMMETRY (Combined Vertical + Horizontal) ---
-    // Compare BOTH vertical drop AND horizontal position of mouth corners
+    // --- METRIC 1: MOUTH ASYMMETRY ---
+    // Focus ONLY on VERTICAL droop (key indicator of facial palsy)
+    // Width/distance metrics are unreliable due to natural nose position variance
     final mouthL = landmarks[mouthLeft];
     final mouthR = landmarks[mouthRight];
     
-    // Vertical drop difference (one corner lower than other)
+    // Vertical drop difference (one corner lower than other) - ONLY reliable measure
     final dropL = _getVerticalDistance(mouthL, leftEyeC, faceVertical, faceVertNorm);
     final dropR = _getVerticalDistance(mouthR, rightEyeC, faceVertical, faceVertNorm);
     final verticalMouthAsym = (dropL - dropR).abs() / iod;
     
-    // Horizontal shift - project mouth center onto eye line to get lateral deviation
-    // Use the eye line vector direction for proper horizontal measurement
-    final eyeLineNormX = (rightEyeC.x - leftEyeC.x) / iod;
-    final eyeLineNormY = (rightEyeC.y - leftEyeC.y) / iod;
+    // DEBUG: Print raw mouth measurements
+    print('MOUTH dropL=${dropL.toStringAsFixed(1)} dropR=${dropR.toStringAsFixed(1)} diff=${(dropL-dropR).abs().toStringAsFixed(1)}');
     
-    // Mouth center
-    final mouthCenterX = (mouthL.x + mouthR.x) / 2;
-    final mouthCenterY = (mouthL.y + mouthR.y) / 2;
-    
-    // Vector from face center to mouth center (reuse midlineX/Y from above)
-    final toMouthX = mouthCenterX - midlineX;
-    final toMouthY = mouthCenterY - midlineY;
-    
-    // Project onto eye line (horizontal component relative to face)
-    final horizontalDeviation = (toMouthX * eyeLineNormX + toMouthY * eyeLineNormY).abs();
-    final horizontalMouthAsym = horizontalDeviation / iod;
-    
-    // Mouth width asymmetry (distance from each corner to nose)
-    final nosePt = landmarks[noseTip];
-    final distL = sqrt(pow(mouthL.x - nosePt.x, 2) + pow(mouthL.y - nosePt.y, 2));
-    final distR = sqrt(pow(mouthR.x - nosePt.x, 2) + pow(mouthR.y - nosePt.y, 2));
-    final mouthWidthAsym = (distL - distR).abs() / iod;
-    
-    // Combined mouth asymmetry (max of all measures)
-    final mouthAsym = max(verticalMouthAsym, max(horizontalMouthAsym, mouthWidthAsym));
+    // Use ONLY vertical droop - skip width metrics (unreliable)
+    final mouthAsym = verticalMouthAsym;
     
     // Normalize by IOD (already done above)
 
@@ -160,43 +163,68 @@ class AsymmetryAnalyzer {
     final hL = sqrt(pow(lTop.x - lBot.x, 2) + pow(lTop.y - lBot.y, 2));
     final hR = sqrt(pow(rTop.x - rBot.x, 2) + pow(rTop.y - rBot.y, 2));
     
+    // DEBUG: Print eye opening heights
+    print('EYE hL=${hL.toStringAsFixed(1)} hR=${hR.toStringAsFixed(1)} IOD=${iod.toStringAsFixed(1)}');
+    
     final eyeAsym = (hL - hR).abs() / iod;
 
+    // --- YAW DETECTION (EARLY) ---
+    // Detect if face is turned - CRITICAL for mouth asymmetry correction
+    final nosePt2 = landmarks[noseTip];
+    final yawFactor = _detectYawFactor(leftEyeC, rightEyeC, nosePt2);
+    
+    // Debug: Print RAW values before correction
+    print('RAW E:${eyeAsym.toStringAsFixed(3)} M:${mouthAsym.toStringAsFixed(3)} B:${browAsym.toStringAsFixed(3)} YAW:${yawFactor.toStringAsFixed(1)}');
+    
+    // --- PERSPECTIVE CORRECTION ---
+    // IMPORTANT: Do NOT correct mouth asymmetry - that's what we're measuring!
+    // Mouth asymmetry = key indicator of facial palsy / stroke
+    // Only correct eye/brow for perspective (less important for diagnosis)
+    final correctedMouthAsym = mouthAsym; // NO CORRECTION - must detect real asymmetry
+    final correctedBrowAsym = browAsym / yawFactor;
+    // Eye asymmetry is less affected by yaw (vertical measurement)
+    final correctedEyeAsym = eyeAsym / sqrt(yawFactor);
+
     // --- SCORING ---
-    return _calculateScores(eyeAsym, mouthAsym, browAsym);
+    return _calculateScores(correctedEyeAsym, correctedMouthAsym, correctedBrowAsym, yawFactor);
   }
 
-  /// Calculate Sunnybrook-style scores - BALANCED for clinical use
-  AsymmetryMetrics _calculateScores(double eyeAsym, double mouthAsym, double browAsym) {
-    // BALANCED scoring - allow natural baseline but penalize real asymmetry
-    // Scientific basis: 
-    // - Natural asymmetry: 0.02-0.06 (2-6%) - NORMAL variation
-    // - Mild facial palsy: 0.08-0.15 (8-15%) - noticeable
-    // - Moderate: 0.15-0.25 (15-25%) - obvious
-    // - Severe: > 0.25 (>25%) - significant paralysis
+  /// Calculate Sunnybrook-style scores - SENSITIVE for detecting asymmetry
+  /// Asymmetry values are already yaw-corrected, so use fixed thresholds here
+  AsymmetryMetrics _calculateScores(double eyeAsym, double mouthAsym, double browAsym, double yawFactor) {
+    // SENSITIVE baselines - vertical-only mouth measurement gives smaller values
+    // From testing: normal relaxed face shows M:0.00-0.01 (dropL≈dropR)
+    const double eyeBaseline = 0.015;   // 1.5% natural eye variation
+    const double mouthBaseline = 0.01;  // 1% - vertical droop only is very precise
+    const double browBaseline = 0.02;   // 2% natural brow variation
     
-    // Eye: Ptosis is critical
-    // eyeAsym < 0.03 = perfect (5), eyeAsym = 0.10 = 0
-    final eyeScore = max(0.0, 5.0 - max(0.0, eyeAsym - 0.03) * 70.0);
+    // HIGH penalties - detect small asymmetry
+    // Eye: baseline 0.015 → 5pts, asymmetry 0.08 → 0pts
+    const double eyePenalty = 77.0;   // 5 / (0.08 - 0.015) = 77
+    // Mouth: baseline 0.01 → 5pts, asymmetry 0.06 → 0pts (vertical droop is very sensitive)
+    const double mouthPenalty = 100.0;  // 5 / (0.06 - 0.01) = 100
+    // Brow: baseline 0.02 → 5pts, asymmetry 0.08 → 0pts
+    const double browPenalty = 83.0;   // 5 / (0.08 - 0.02) = 83
     
-    // Mouth: Most visible asymmetry sign
-    // mouthAsym < 0.05 = perfect (5), mouthAsym = 0.15 = 0  
-    final mouthScore = max(0.0, 5.0 - max(0.0, mouthAsym - 0.05) * 50.0);
+    // Eye: Critical for facial palsy detection
+    final eyeScore = max(0.0, 5.0 - max(0.0, eyeAsym - eyeBaseline) * eyePenalty);
     
-    // Brow: Allow more variation
-    // browAsym < 0.04 = perfect (5), browAsym = 0.14 = 0
-    final browScore = max(0.0, 5.0 - max(0.0, browAsym - 0.04) * 50.0);
+    // Mouth: Most visible sign of asymmetry
+    final mouthScore = max(0.0, 5.0 - max(0.0, mouthAsym - mouthBaseline) * mouthPenalty);
     
-    // Cheek: Combined measure with tolerance
-    final combinedAsym = max(0.0, (eyeAsym + mouthAsym + browAsym) / 3 - 0.04);
-    final cheekScore = max(0.0, 5.0 - combinedAsym * 50.0);
+    // Brow: Secondary indicator
+    final browScore = max(0.0, 5.0 - max(0.0, browAsym - browBaseline) * browPenalty);
+    
+    // Cheek/Overall: Combined measure with sensitive baseline
+    const double cheekBaseline = 0.015;  // Average of baselines
+    final combinedAsym = max(0.0, (eyeAsym + mouthAsym + browAsym) / 3 - cheekBaseline);
+    final cheekScore = max(0.0, 5.0 - combinedAsym * 80.0);
     
     final total = eyeScore + mouthScore + browScore + cheekScore;
     final sunnybrook = min(20.0, max(0.0, total));
     
-    // Debug output with raw values
-    print('RAW: vertMouth=$mouthAsym, eye=$eyeAsym, brow=$browAsym');
-    print('SCORES: eye=${eyeScore.toStringAsFixed(1)}, mouth=${mouthScore.toStringAsFixed(1)}, brow=${browScore.toStringAsFixed(1)}, total=${(sunnybrook*5).toStringAsFixed(0)}%');
+    // Debug output with yaw info (minimal for performance)
+    print('YAW:${yawFactor.toStringAsFixed(1)} E:${eyeAsym.toStringAsFixed(2)} M:${mouthAsym.toStringAsFixed(2)} B:${browAsym.toStringAsFixed(2)} → ${(sunnybrook*5).toStringAsFixed(0)}%');
     
     return AsymmetryMetrics(
       eyeAsymmetry: eyeAsym,

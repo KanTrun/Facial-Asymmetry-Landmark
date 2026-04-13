@@ -11,6 +11,8 @@ import numpy as np
 import time
 from enum import Enum
 
+from clinical.voluntary_movement_metrics import VoluntaryMovementAnalyzer
+
 
 class State(Enum):
     """Protocol states."""
@@ -66,13 +68,14 @@ class MovementProtocol:
         # Prompts for each state
         self.prompts = {
             State.IDLE: "Click 'Start Assessment' to begin",
-            State.RESTING: "Please relax your face",
+            State.RESTING: "Please relax your face and look straight ahead",
             State.TRANSITION: "Get ready...",
             State.SMILE: "Please smile!",
             State.EYE_CLOSURE: "Close your eyes!",
             State.FROWN: "Please frown!",
             State.COMPLETE: "Assessment complete"
         }
+        self.movement_analyzer = VoluntaryMovementAnalyzer()
 
     def start(self):
         """Start protocol from IDLE state."""
@@ -90,13 +93,15 @@ class MovementProtocol:
         self.baseline_landmarks = None
         self.baseline_frames = []
 
-    def update(self, current_time, landmarks):
+    def update(self, current_time, landmarks, baseline_ready=True, capture_baseline=True):
         """
         Update state machine based on elapsed time.
 
         Args:
             current_time: float, current timestamp (seconds)
             landmarks: (68, 2) array, current frame landmarks (normalized coords)
+            baseline_ready: bool, whether the neutral baseline is stable enough
+            capture_baseline: bool, whether the current frame qualifies for baseline capture
 
         Returns:
             dict with keys:
@@ -121,10 +126,10 @@ class MovementProtocol:
         # Handle state transitions
         if self.current_state == State.RESTING:
             # Capture baseline
-            if landmarks is not None:
+            if landmarks is not None and capture_baseline:
                 self._capture_baseline_frame(landmarks)
 
-            if elapsed >= self.hold_duration:
+            if elapsed >= self.hold_duration and baseline_ready:
                 # Finalize baseline and transition
                 self._finalize_baseline()
                 self._transition_to_next_movement()
@@ -244,67 +249,29 @@ class MovementProtocol:
         if current_landmarks is None or baseline_landmarks is None:
             return False
 
-        # Calculate IOD for normalization
-        iod = np.linalg.norm(baseline_landmarks[36] - baseline_landmarks[45])
-        if iod < 1e-6:
-            return False
-
         if state == State.SMILE:
-            return self._validate_smile(current_landmarks, baseline_landmarks, iod)
+            return self._validate_smile(current_landmarks, baseline_landmarks)
         elif state == State.EYE_CLOSURE:
-            return self._validate_eye_closure(current_landmarks, baseline_landmarks, iod)
+            return self._validate_eye_closure(current_landmarks, baseline_landmarks)
         elif state == State.FROWN:
-            return self._validate_frown(current_landmarks, baseline_landmarks, iod)
+            return self._validate_frown(current_landmarks, baseline_landmarks)
 
         return False
 
-    def _validate_smile(self, current, baseline, iod):
-        """Validate smile: mouth corners move up."""
-        # Left corner (48), right corner (54)
-        left_change = (baseline[48][1] - current[48][1]) / iod
-        right_change = (baseline[54][1] - current[54][1]) / iod
+    def _validate_smile(self, current, baseline):
+        """Validate smile / unilateral mouth pull with pose-aligned corner activation."""
+        metrics = self.movement_analyzer.compute_smile_asymmetry(baseline, current)
+        threshold = 0.04 + (0.03 * metrics.get("pose_context", 0.0))
+        return max(metrics["left_activation"], metrics["right_activation"]) > threshold
 
-        # At least one corner moves up >5% IOD
-        return (left_change > 0.05) or (right_change > 0.05)
+    def _validate_eye_closure(self, current, baseline):
+        """Validate eye closure with aspect-ratio reduction, not raw screen y."""
+        metrics = self.movement_analyzer.compute_eye_closure_asymmetry(baseline, current)
+        threshold = 0.08 + (0.04 * metrics.get("pose_context", 0.0))
+        return max(metrics["left_closure_amount"], metrics["right_closure_amount"]) > threshold
 
-    def _validate_eye_closure(self, current, baseline, iod):
-        """Validate eye closure: palpebral fissure reduces."""
-        def fissure_height(landmarks, eye='left'):
-            if eye == 'left':
-                upper = landmarks[[37, 38]].mean(axis=0)
-                lower = landmarks[[41, 40]].mean(axis=0)
-            else:
-                upper = landmarks[[43, 44]].mean(axis=0)
-                lower = landmarks[[47, 46]].mean(axis=0)
-            return abs(upper[1] - lower[1])
-
-        # Baseline fissure heights
-        left_base = fissure_height(baseline, 'left')
-        right_base = fissure_height(baseline, 'right')
-
-        # Current fissure heights
-        left_curr = fissure_height(current, 'left')
-        right_curr = fissure_height(current, 'right')
-
-        # Closure amounts
-        left_closure = (left_base - left_curr) / iod
-        right_closure = (right_base - right_curr) / iod
-
-        # At least one eye closes >15% IOD
-        return (left_closure > 0.15) or (right_closure > 0.15)
-
-    def _validate_frown(self, current, baseline, iod):
-        """Validate frown: eyebrows move down."""
-        # Brow centers
-        left_brow_base = baseline[17:22].mean(axis=0)
-        right_brow_base = baseline[22:27].mean(axis=0)
-
-        left_brow_curr = current[17:22].mean(axis=0)
-        right_brow_curr = current[22:27].mean(axis=0)
-
-        # Depression (positive = downward)
-        left_depression = (left_brow_curr[1] - left_brow_base[1]) / iod
-        right_depression = (right_brow_curr[1] - right_brow_base[1]) / iod
-
-        # At least one brow moves down >5% IOD
-        return (left_depression > 0.05) or (right_depression > 0.05)
+    def _validate_frown(self, current, baseline):
+        """Validate frown with brow-eye gap reduction in the baseline face frame."""
+        metrics = self.movement_analyzer.compute_frown_asymmetry(baseline, current)
+        threshold = 0.035 + (0.03 * metrics.get("pose_context", 0.0))
+        return max(metrics["left_depression"], metrics["right_depression"]) > threshold

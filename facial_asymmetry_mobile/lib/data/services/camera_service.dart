@@ -25,11 +25,11 @@ class CameraService {
         orElse: () => _cameras!.first,
       );
 
-      // Use MEDIUM resolution for accurate landmark detection
-      // Higher resolution = better asymmetry detection
+      // Use LOW resolution for real-time performance (320x240)
+      // YOLO11 input is 640x640 anyway, letterbox handles scaling
       _controller = CameraController(
         frontCamera,
-        ResolutionPreset.medium,  // 480p - good balance
+        ResolutionPreset.low,  // 320x240 - fast inference
         enableAudio: false,
         imageFormatGroup: Platform.isAndroid
             ? ImageFormatGroup.yuv420

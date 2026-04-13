@@ -184,6 +184,7 @@ Uint8List? _processImageInBackground(_ImageData data) {
   }
 }
 
+/// Ultra-fast YUV420 conversion with optional downsampling
 img.Image _convertYUV420Fast(
   Uint8List yPlane,
   Uint8List uPlane,
@@ -193,37 +194,40 @@ img.Image _convertYUV420Fast(
   int uvRowStride,
   int uvPixelStride,
 ) {
-  final rgbBytes = Uint8List(width * height * 3);
+  // For low-res input (320x240), process all pixels
+  // For higher res, downsample by 2x for speed
+  final int skipFactor = (width > 400) ? 2 : 1;
+  final int outW = width ~/ skipFactor;
+  final int outH = height ~/ skipFactor;
+  
+  final rgbBytes = Uint8List(outW * outH * 3);
   int rgbIndex = 0;
 
-  for (int y = 0; y < height; y++) {
+  for (int y = 0; y < height; y += skipFactor) {
     final int yRowOffset = y * width;
     final int uvRowOffset = (y >> 1) * uvRowStride;
 
-    for (int x = 0; x < width; x++) {
+    for (int x = 0; x < width; x += skipFactor) {
       final int uvOffset = uvRowOffset + (x >> 1) * uvPixelStride;
 
       final int yp = yPlane[yRowOffset + x];
       final int up = uPlane[uvOffset];
       final int vp = vPlane[uvOffset];
 
+      // Fast YUV to RGB (integer math)
       final int c = yp - 16;
       final int d = up - 128;
       final int e = vp - 128;
 
-      int r = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255);
-      int g = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255);
-      int b = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255);
-
-      rgbBytes[rgbIndex++] = r;
-      rgbBytes[rgbIndex++] = g;
-      rgbBytes[rgbIndex++] = b;
+      rgbBytes[rgbIndex++] = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255);
+      rgbBytes[rgbIndex++] = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255);
+      rgbBytes[rgbIndex++] = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255);
     }
   }
 
   return img.Image.fromBytes(
-    width: width,
-    height: height,
+    width: outW,
+    height: outH,
     bytes: rgbBytes.buffer,
     order: img.ChannelOrder.rgb,
   );
@@ -240,7 +244,7 @@ img.Image _letterboxImage(img.Image source, int targetSize) {
     source,
     width: newWidth,
     height: newHeight,
-    interpolation: img.Interpolation.nearest,
+    interpolation: img.Interpolation.average,  // Better quality, still fast
   );
 
   final img.Image result = img.Image(width: targetSize, height: targetSize);
