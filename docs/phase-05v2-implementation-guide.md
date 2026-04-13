@@ -1,8 +1,15 @@
 # Phase 05v2 Implementation Guide
 
 **File**: `notebooks/phase-05v2-temporal-integration.ipynb`
-**Status**: Ready for Colab execution
+**Status**: Legacy sequential-integration guide (kept for historical reference)
 **Timeline**: ~10 hours (8h training + 1h pseudo-label generation + 1h validation)
+
+> Protocol update (2026-03-30): For current Phase 05 model-selection flow, use the protocol-locked notebook path with rules:
+> - rollback FPN khỏi main training path (`enable_fpn=False`)
+> - Adaptive Wing bật có điều kiện qua `loss_mode`
+> - chọn winner val-only theo `metrics/mAP50(P)`
+> - final test one-shot lock
+> - disable các cell exploratory hậu test
 
 ---
 
@@ -47,7 +54,7 @@
 **If Cell 5 fails**: Phase 04 checkpoint missing → run Phase 04 first.
 
 ### 4. Create Temporal Dataset (1 min)
-- Cell 6: Define `TemporalAugmentedDataset`
+- Cell 6: Define temporal augmentation dataset class (for synthetic temporal sequences)
 - Synthetic temporal sequences from static 300W images
 - Window size: 16 frames
 - **Note**: Not used in final training (kept for reference)
