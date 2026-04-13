@@ -78,5 +78,15 @@ ck.md
 .claude/
 .opencode/
 
+# Local agent/temporary artifacts (do not commit)
+AGENTS.md
+CLAUDE.md
+release-manifest.json
+.tmp_*
+.fix_cell*
+hs_err_pid*.log
+replay_pid*.log
+yolo11n-pose.pt
+
 # Windows reserved device names
 nul
